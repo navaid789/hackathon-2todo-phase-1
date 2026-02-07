@@ -1,8 +1,9 @@
 """Unit tests for the Task model."""
 
 import pytest
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from src.models.task import Task
+from src.models.recurrence import RecurrencePattern, RecurrenceType
 
 
 class TestTaskCreation:
@@ -162,3 +163,177 @@ class TestTaskStr:
         """String representation of completed task."""
         task = Task(id=1, title="Done task", completed=True)
         assert str(task) == "1. [M] [✓] Done task"
+
+    def test_str_with_recurrence(self) -> None:
+        """String representation includes recurrence indicator."""
+        task = Task(
+            id=1, title="Meeting",
+            due_date=date(2026, 3, 1),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        result = str(task)
+        assert "[R:Weekly]" in result
+
+
+# ============================================================
+# New fields and properties tests (Phase 2)
+# ============================================================
+
+
+class TestTaskNewFieldDefaults:
+    """Tests for new Task field defaults (due_time, recurrence, recurrence_group_id)."""
+
+    def test_due_time_default_none(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.due_time is None
+
+    def test_recurrence_default_none(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.recurrence is None
+
+    def test_recurrence_group_id_default_none(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.recurrence_group_id is None
+
+    def test_create_task_with_all_new_fields(self) -> None:
+        task = Task(
+            id=1,
+            title="Weekly meeting",
+            due_date=date(2026, 3, 1),
+            due_time=time(10, 0),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+            recurrence_group_id=1,
+        )
+        assert task.due_time == time(10, 0)
+        assert task.recurrence.type == RecurrenceType.WEEKLY
+        assert task.recurrence_group_id == 1
+
+
+class TestTaskIsRecurring:
+    """Tests for Task.is_recurring property."""
+
+    def test_non_recurring_task(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.is_recurring is False
+
+    def test_recurring_task(self) -> None:
+        task = Task(
+            id=1, title="Test",
+            due_date=date(2026, 3, 1),
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        assert task.is_recurring is True
+
+
+class TestTaskRecurrenceDisplay:
+    """Tests for Task.recurrence_display property."""
+
+    def test_no_recurrence(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.recurrence_display == ""
+
+    def test_daily_recurrence(self) -> None:
+        task = Task(
+            id=1, title="Test",
+            due_date=date(2026, 3, 1),
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        assert task.recurrence_display == "Daily"
+
+    def test_weekly_recurrence(self) -> None:
+        task = Task(
+            id=1, title="Test",
+            due_date=date(2026, 3, 1),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        assert task.recurrence_display == "Weekly"
+
+    def test_custom_recurrence(self) -> None:
+        task = Task(
+            id=1, title="Test",
+            due_date=date(2026, 3, 1),
+            recurrence=RecurrencePattern(type=RecurrenceType.CUSTOM, interval=5),
+        )
+        assert task.recurrence_display == "Every 5 days"
+
+
+class TestTaskDueDatetimeDisplay:
+    """Tests for Task.due_datetime_display property."""
+
+    def test_no_due_date(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.due_datetime_display == ""
+
+    def test_date_only(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1))
+        assert task.due_datetime_display == "2026-03-01"
+
+    def test_date_and_time(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1), due_time=time(14, 30))
+        assert task.due_datetime_display == "2026-03-01 14:30"
+
+    def test_midnight_time(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1), due_time=time(0, 0))
+        assert task.due_datetime_display == "2026-03-01 00:00"
+
+
+class TestTaskDueDateStatusEnhanced:
+    """Tests for enhanced due_date_status with time awareness."""
+
+    def test_overdue_date(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2020, 1, 1))
+        assert task.due_date_status == "OVERDUE"
+
+    def test_no_due_date(self) -> None:
+        task = Task(id=1, title="Test")
+        assert task.due_date_status == ""
+
+    def test_future_date_shows_datetime_display(self) -> None:
+        future = date.today() + timedelta(days=30)
+        task = Task(id=1, title="Test", due_date=future)
+        assert task.due_date_status == future.strftime("%Y-%m-%d")
+
+    def test_future_date_with_time_shows_both(self) -> None:
+        future = date.today() + timedelta(days=30)
+        task = Task(id=1, title="Test", due_date=future, due_time=time(14, 30))
+        assert task.due_date_status == f"{future.strftime('%Y-%m-%d')} 14:30"
+
+
+class TestTaskUpdateNewFields:
+    """Tests for Task.update() with new recurrence and due_time fields."""
+
+    def test_update_due_time(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1))
+        task.update(due_time=time(14, 30))
+        assert task.due_time == time(14, 30)
+
+    def test_update_clear_due_time(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1), due_time=time(14, 30))
+        task.update(due_time=None)
+        assert task.due_time is None
+
+    def test_update_due_time_sentinel_no_change(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1), due_time=time(14, 30))
+        task.update(due_time=...)
+        assert task.due_time == time(14, 30)
+
+    def test_update_recurrence(self) -> None:
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1))
+        pattern = RecurrencePattern(type=RecurrenceType.WEEKLY)
+        task.update(recurrence=pattern)
+        assert task.recurrence == pattern
+
+    def test_update_clear_recurrence(self) -> None:
+        task = Task(
+            id=1, title="Test",
+            due_date=date(2026, 3, 1),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        task.update(recurrence=None)
+        assert task.recurrence is None
+
+    def test_update_recurrence_sentinel_no_change(self) -> None:
+        pattern = RecurrencePattern(type=RecurrenceType.WEEKLY)
+        task = Task(id=1, title="Test", due_date=date(2026, 3, 1), recurrence=pattern)
+        task.update(recurrence=...)
+        assert task.recurrence == pattern

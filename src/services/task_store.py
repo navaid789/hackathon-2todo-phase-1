@@ -1,9 +1,10 @@
 """In-memory storage for tasks."""
 
-from datetime import date
+from datetime import date, time
 from typing import Optional
 
 from src.models.priority import Priority
+from src.models.recurrence import CompletionRecord, RecurrencePattern
 from src.models.task import Task
 
 
@@ -18,9 +19,13 @@ class TaskStore:
         """Initialize an empty task store."""
         self._tasks: dict[int, Task] = {}
         self._next_id: int = 1
+        self._next_group_id: int = 1
+        self._completion_records: dict[int, list[CompletionRecord]] = {}
 
     def add(self, task: Task) -> Task:
         """Add a task to the store, assigning it the next available ID.
+
+        For recurring tasks without a group ID, a new group ID is assigned.
 
         Args:
             task: The task to add (id field will be overwritten)
@@ -28,6 +33,12 @@ class TaskStore:
         Returns:
             The task with its assigned ID
         """
+        # Assign group ID for recurring tasks that don't already have one
+        group_id = task.recurrence_group_id
+        if task.recurrence is not None and group_id is None:
+            group_id = self._next_group_id
+            self._next_group_id += 1
+
         new_task = Task(
             id=self._next_id,
             title=task.title,
@@ -37,6 +48,9 @@ class TaskStore:
             priority=task.priority,
             tags=list(task.tags),
             due_date=task.due_date,
+            due_time=task.due_time,
+            recurrence=task.recurrence,
+            recurrence_group_id=group_id,
         )
         self._tasks[self._next_id] = new_task
         self._next_id += 1
@@ -69,6 +83,8 @@ class TaskStore:
         priority: Optional[Priority] = None,
         tags: Optional[list[str]] = None,
         due_date: object = ...,
+        due_time: object = ...,
+        recurrence: object = ...,
     ) -> Optional[Task]:
         """Update a task's fields.
 
@@ -79,6 +95,8 @@ class TaskStore:
             priority: New priority level (if provided)
             tags: New tags list (if provided, replaces existing)
             due_date: New due date (None to clear, ... to skip)
+            due_time: New due time (None to clear, ... to skip)
+            recurrence: New recurrence pattern (None to clear, ... to skip)
 
         Returns:
             The updated task if found, None otherwise
@@ -97,6 +115,14 @@ class TaskStore:
             task.tags = tags
         if due_date is not ...:
             task.due_date = due_date
+        if due_time is not ...:
+            task.due_time = due_time
+        if recurrence is not ...:
+            task.recurrence = recurrence
+            # Assign group ID when recurrence is added to a task that doesn't have one
+            if recurrence is not None and task.recurrence_group_id is None:
+                task.recurrence_group_id = self._next_group_id
+                self._next_group_id += 1
 
         return task
 
@@ -129,6 +155,28 @@ class TaskStore:
 
         task.toggle_complete()
         return task
+
+    def add_completion_record(self, record: CompletionRecord) -> None:
+        """Add a completion record for a recurring task group.
+
+        Args:
+            record: The completion record to store
+        """
+        group_id = record.recurrence_group_id
+        if group_id not in self._completion_records:
+            self._completion_records[group_id] = []
+        self._completion_records[group_id].append(record)
+
+    def get_completion_records(self, group_id: int) -> list[CompletionRecord]:
+        """Get all completion records for a recurrence group.
+
+        Args:
+            group_id: The recurrence group ID
+
+        Returns:
+            List of completion records, ordered by completion time
+        """
+        return list(self._completion_records.get(group_id, []))
 
     def count(self) -> int:
         """Get the total number of tasks."""

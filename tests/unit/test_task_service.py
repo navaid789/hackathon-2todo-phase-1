@@ -1,6 +1,8 @@
 """Unit tests for TaskService."""
 
 import pytest
+from datetime import date, time, timedelta
+from src.models.recurrence import RecurrencePattern, RecurrenceType
 from src.services.task_service import TaskService
 from src.lib.exceptions import TaskNotFoundError, ValidationError
 
@@ -147,16 +149,18 @@ class TestTaskServiceToggleComplete:
 
     def test_toggle_incomplete_to_complete(self, populated_service: TaskService) -> None:
         """Toggle incomplete task to complete."""
-        task = populated_service.toggle_complete(1)
+        result = populated_service.toggle_complete(1)
 
-        assert task.completed is True
+        assert result.completed_task.completed is True
+        assert result.next_task is None  # Non-recurring
 
     def test_toggle_complete_to_incomplete(self, populated_service: TaskService) -> None:
         """Toggle complete task to incomplete."""
         populated_service.toggle_complete(1)  # Now complete
-        task = populated_service.toggle_complete(1)  # Now incomplete
+        result = populated_service.toggle_complete(1)  # Now incomplete
 
-        assert task.completed is False
+        assert result.completed_task.completed is False
+        assert result.next_task is None
 
     def test_toggle_nonexistent_task_raises_error(self, task_service: TaskService) -> None:
         """Toggle nonexistent task raises TaskNotFoundError."""
@@ -184,3 +188,258 @@ class TestTaskServiceGetStats:
         assert stats["total"] == 3
         assert stats["completed"] == 1
         assert stats["pending"] == 2
+
+
+# ============================================================
+# New tests for recurrence features (Phase 2+)
+# ============================================================
+
+
+class TestTaskServiceAddRecurringTask:
+    """Tests for adding tasks with recurrence."""
+
+    def test_add_recurring_task(self, task_service: TaskService) -> None:
+        """Add a recurring task gets a group ID."""
+        task = task_service.add_task(
+            "Weekly meeting",
+            due_date=date.today() + timedelta(days=7),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        assert task.recurrence is not None
+        assert task.recurrence.type == RecurrenceType.WEEKLY
+        assert task.recurrence_group_id is not None
+
+    def test_add_recurring_task_without_due_date_raises(self, task_service: TaskService) -> None:
+        """Add a recurring task without due date raises ValidationError."""
+        with pytest.raises(ValidationError, match="require a due date"):
+            task_service.add_task(
+                "Weekly meeting",
+                recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+            )
+
+    def test_add_non_recurring_task_no_group_id(self, task_service: TaskService) -> None:
+        """Non-recurring tasks don't get a group ID."""
+        task = task_service.add_task("Buy groceries")
+        assert task.recurrence_group_id is None
+
+    def test_add_task_with_due_time(self, task_service: TaskService) -> None:
+        """Task can be created with a due time."""
+        task = task_service.add_task(
+            "Meeting",
+            due_date=date.today() + timedelta(days=1),
+            due_time=time(14, 30),
+        )
+        assert task.due_time == time(14, 30)
+
+    def test_recurring_tasks_get_unique_group_ids(self, task_service: TaskService) -> None:
+        """Multiple recurring tasks get unique group IDs."""
+        t1 = task_service.add_task(
+            "Task 1", due_date=date.today(),
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        t2 = task_service.add_task(
+            "Task 2", due_date=date.today(),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        assert t1.recurrence_group_id != t2.recurrence_group_id
+
+
+class TestTaskServiceAutoReschedule:
+    """Tests for auto-reschedule on toggle_complete with recurring tasks."""
+
+    def test_complete_recurring_daily_creates_next(self, task_service: TaskService) -> None:
+        """Completing a daily recurring task creates next occurrence +1 day."""
+        today = date.today()
+        task_service.add_task(
+            "Take vitamins", due_date=today,
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        result = task_service.toggle_complete(1)
+
+        assert result.completed_task.completed is True
+        assert result.next_task is not None
+        assert result.next_task.due_date == today + timedelta(days=1)
+        assert result.next_task.completed is False
+        assert result.next_task.title == "Take vitamins"
+
+    def test_complete_recurring_weekly_creates_next(self, task_service: TaskService) -> None:
+        """Completing a weekly recurring task creates next occurrence +7 days."""
+        today = date.today()
+        task_service.add_task(
+            "Weekly meeting", due_date=today,
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        result = task_service.toggle_complete(1)
+
+        assert result.next_task is not None
+        assert result.next_task.due_date == today + timedelta(days=7)
+
+    def test_complete_recurring_monthly(self, task_service: TaskService) -> None:
+        """Completing monthly recurring task creates next occurrence next month."""
+        task_service.add_task(
+            "Monthly review", due_date=date(2026, 1, 15),
+            recurrence=RecurrencePattern(type=RecurrenceType.MONTHLY),
+        )
+        result = task_service.toggle_complete(1)
+
+        assert result.next_task is not None
+        assert result.next_task.due_date == date(2026, 2, 15)
+
+    def test_complete_recurring_monthly_overflow(self, task_service: TaskService) -> None:
+        """Monthly Jan 31 → Feb 28 overflow."""
+        task_service.add_task(
+            "Monthly review", due_date=date(2025, 1, 31),
+            recurrence=RecurrencePattern(type=RecurrenceType.MONTHLY),
+        )
+        result = task_service.toggle_complete(1)
+
+        assert result.next_task.due_date == date(2025, 2, 28)
+
+    def test_complete_recurring_custom(self, task_service: TaskService) -> None:
+        """Completing custom recurring task creates next occurrence +N days."""
+        today = date.today()
+        task_service.add_task(
+            "Bi-weekly check", due_date=today,
+            recurrence=RecurrencePattern(type=RecurrenceType.CUSTOM, interval=14),
+        )
+        result = task_service.toggle_complete(1)
+
+        assert result.next_task.due_date == today + timedelta(days=14)
+
+    def test_complete_non_recurring_no_next_task(self, populated_service: TaskService) -> None:
+        """Completing a non-recurring task returns no next task."""
+        result = populated_service.toggle_complete(1)
+
+        assert result.next_task is None
+
+    def test_uncomplete_recurring_no_next_task(self, task_service: TaskService) -> None:
+        """Un-completing a recurring task does NOT create a next task."""
+        task_service.add_task(
+            "Daily task", due_date=date.today(),
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        task_service.toggle_complete(1)  # Complete (creates ID 2)
+        result = task_service.toggle_complete(1)  # Un-complete
+
+        assert result.completed_task.completed is False
+        assert result.next_task is None
+
+    def test_next_task_preserves_attributes(self, task_service: TaskService) -> None:
+        """Next occurrence preserves title, description, priority, tags, time, recurrence."""
+        today = date.today()
+        task_service.add_task(
+            "Meeting", "With team",
+            priority=__import__("src.models.priority", fromlist=["Priority"]).Priority.HIGH,
+            tags=["work", "important"],
+            due_date=today,
+            due_time=time(10, 0),
+            recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        result = task_service.toggle_complete(1)
+        nxt = result.next_task
+
+        assert nxt.title == "Meeting"
+        assert nxt.description == "With team"
+        assert nxt.tags == ["work", "important"]
+        assert nxt.due_time == time(10, 0)
+        assert nxt.recurrence.type == RecurrenceType.WEEKLY
+        assert nxt.recurrence_group_id == result.completed_task.recurrence_group_id
+
+    def test_next_task_shares_group_id(self, task_service: TaskService) -> None:
+        """Next occurrence shares the same recurrence group ID."""
+        task_service.add_task(
+            "Daily task", due_date=date.today(),
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        result = task_service.toggle_complete(1)
+        original_group = result.completed_task.recurrence_group_id
+        next_group = result.next_task.recurrence_group_id
+        assert original_group == next_group
+
+
+class TestTaskServiceCompletionRecords:
+    """Tests for completion records created during auto-reschedule."""
+
+    def test_completion_record_created(self, task_service: TaskService) -> None:
+        """Completing a recurring task creates a completion record."""
+        today = date.today()
+        task_service.add_task(
+            "Daily task", due_date=today,
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        task_service.toggle_complete(1)
+
+        records = task_service.get_task_history(1)
+        assert len(records) == 1
+        assert records[0].original_due_date == today
+        assert records[0].task_title == "Daily task"
+
+    def test_multiple_completions_multiple_records(self, task_service: TaskService) -> None:
+        """Multiple completions create multiple records."""
+        today = date.today()
+        task_service.add_task(
+            "Daily task", due_date=today,
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        # Complete original (ID 1) → creates next (ID 2)
+        task_service.toggle_complete(1)
+        # Complete next (ID 2) → creates next (ID 3)
+        task_service.toggle_complete(2)
+
+        # Both completions share the same group
+        records = task_service.get_task_history(1)
+        assert len(records) == 2
+
+    def test_non_recurring_task_no_history(self, populated_service: TaskService) -> None:
+        """Non-recurring task returns empty history."""
+        records = populated_service.get_task_history(1)
+        assert records == []
+
+    def test_history_nonexistent_task_raises(self, task_service: TaskService) -> None:
+        """Getting history for nonexistent task raises TaskNotFoundError."""
+        with pytest.raises(TaskNotFoundError):
+            task_service.get_task_history(999)
+
+
+class TestTaskServiceUpdateRecurrence:
+    """Tests for updating tasks with recurrence fields."""
+
+    def test_update_add_recurrence(self, task_service: TaskService) -> None:
+        """Can add recurrence to a one-time task with due date."""
+        today = date.today()
+        task_service.add_task("Task", due_date=today)
+        task = task_service.update_task(
+            1, recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+        )
+        assert task.recurrence.type == RecurrenceType.WEEKLY
+        assert task.recurrence_group_id is not None
+
+    def test_update_clear_recurrence(self, task_service: TaskService) -> None:
+        """Can clear recurrence from a recurring task."""
+        today = date.today()
+        task_service.add_task(
+            "Task", due_date=today,
+            recurrence=RecurrencePattern(type=RecurrenceType.DAILY),
+        )
+        task = task_service.update_task(1, recurrence=None)
+        assert task.recurrence is None
+
+    def test_update_recurrence_without_due_date_raises(self, task_service: TaskService) -> None:
+        """Adding recurrence to task without due date raises ValidationError."""
+        task_service.add_task("Task")
+        with pytest.raises(ValidationError, match="require a due date"):
+            task_service.update_task(
+                1, recurrence=RecurrencePattern(type=RecurrenceType.WEEKLY),
+            )
+
+    def test_update_due_time(self, task_service: TaskService) -> None:
+        """Can update due time on a task."""
+        task_service.add_task("Task", due_date=date.today())
+        task = task_service.update_task(1, due_time=time(14, 30))
+        assert task.due_time == time(14, 30)
+
+    def test_update_clear_due_time(self, task_service: TaskService) -> None:
+        """Can clear due time from a task."""
+        task_service.add_task("Task", due_date=date.today(), due_time=time(14, 30))
+        task = task_service.update_task(1, due_time=None)
+        assert task.due_time is None

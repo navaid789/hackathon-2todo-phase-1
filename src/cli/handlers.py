@@ -3,17 +3,20 @@
 from src.services.task_service import TaskService
 from src.models.priority import Priority
 from src.lib.exceptions import TaskNotFoundError, ValidationError
-from src.lib.validators import validate_id, validate_priority, validate_tags, validate_due_date
+from src.lib.validators import (
+    validate_id, validate_priority, validate_tags,
+    validate_due_date, validate_due_datetime, validate_recurrence,
+)
 
 
 def _display_task_table(tasks: list, header: str = "YOUR TASKS") -> None:
-    """Display tasks in a formatted table with priority, tags, and due date columns.
+    """Display tasks in a formatted table with priority, tags, due date, and recurrence columns.
 
     Args:
         tasks: List of Task objects to display
         header: Table header text
     """
-    width = 90
+    width = 100
     print("\n" + "=" * width)
     print(f"{header:^{width}}")
     print("=" * width)
@@ -21,20 +24,22 @@ def _display_task_table(tasks: list, header: str = "YOUR TASKS") -> None:
     if not tasks:
         print("\nNo tasks to display.\n")
     else:
-        print(f"{'ID':<5}{'Pri':<6}{'Status':<10}{'Title':<25}{'Tags':<20}{'Due Date'}")
+        print(f"{'ID':<5}{'Pri':<6}{'Status':<10}{'Title':<22}{'Tags':<18}{'Due Date':<20}{'Recur'}")
         print("-" * width)
 
         for task in tasks:
-            title_display = task.title[:22] + "..." if len(task.title) > 25 else task.title
-            tags_display = task.tags_display[:17] + "..." if len(task.tags_display) > 20 else task.tags_display
+            title_display = task.title[:19] + "..." if len(task.title) > 22 else task.title
+            tags_display = task.tags_display[:15] + "..." if len(task.tags_display) > 18 else task.tags_display
             due_display = task.due_date_status
+            recur_display = task.recurrence_display if task.is_recurring else ""
             print(
                 f"{task.id:<5}"
                 f"{task.priority_display:<6}"
                 f"{task.status_display:<10}"
-                f"{title_display:<25}"
-                f"{tags_display:<20}"
-                f"{due_display}"
+                f"{title_display:<22}"
+                f"{tags_display:<18}"
+                f"{due_display:<20}"
+                f"{recur_display}"
             )
 
         print("-" * width)
@@ -43,7 +48,7 @@ def _display_task_table(tasks: list, header: str = "YOUR TASKS") -> None:
 
 
 def handle_add_task(service: TaskService) -> None:
-    """Handle the add task flow with priority, tags, and due date."""
+    """Handle the add task flow with priority, tags, due date/time, and recurrence."""
     print("\n--- Add New Task ---")
 
     while True:
@@ -71,17 +76,30 @@ def handle_add_task(service: TaskService) -> None:
         print(f"\nError: {e.message}")
         return
 
-    # Due date
-    date_input = input("Due date (YYYY-MM-DD, press Enter to skip): ").strip()
+    # Due date + time
+    date_input = input("Due date (YYYY-MM-DD or YYYY-MM-DD HH:MM, press Enter to skip): ").strip()
     try:
-        due_date = validate_due_date(date_input)
+        due_date, due_time = validate_due_datetime(date_input)
+    except ValidationError as e:
+        print(f"\nError: {e.message}")
+        return
+
+    # Recurrence
+    recurrence_input = input("Recurrence (daily/weekly/monthly/every N days, press Enter to skip): ").strip()
+    try:
+        recurrence = validate_recurrence(recurrence_input)
     except ValidationError as e:
         print(f"\nError: {e.message}")
         return
 
     try:
-        task = service.add_task(title, description, priority=priority, tags=tags, due_date=due_date)
+        task = service.add_task(
+            title, description, priority=priority, tags=tags,
+            due_date=due_date, due_time=due_time, recurrence=recurrence,
+        )
         print(f"\nTask created successfully! (ID: {task.id})")
+        if task.is_recurring:
+            print(f"Recurrence: {task.recurrence_display}")
     except ValidationError as e:
         print(f"\nError: {e.message}")
 
@@ -99,17 +117,24 @@ def handle_view_tasks(service: TaskService) -> None:
 
 
 def handle_toggle_complete(service: TaskService) -> None:
-    """Handle the toggle complete flow."""
+    """Handle the toggle complete flow with auto-reschedule support."""
     print("\n--- Mark Task Complete/Incomplete ---")
 
     id_input = input("Enter task ID to toggle: ").strip()
 
     try:
         task_id = validate_id(id_input)
-        task = service.toggle_complete(task_id)
+        result = service.toggle_complete(task_id)
+        task = result.completed_task
 
         status_text = "complete" if task.completed else "incomplete"
         print(f'\nTask "{task.title}" marked as {status_text}!')
+
+        if result.next_task is not None:
+            next_due = result.next_task.due_datetime_display
+            print(f"\U0001f501 Next occurrence created (ID: {result.next_task.id}, due: {next_due})")
+        elif not task.completed and task.is_recurring:
+            print("Note: The next occurrence was already created and remains active.")
 
     except ValidationError as e:
         print(f"\nError: {e.message}")
@@ -118,7 +143,7 @@ def handle_toggle_complete(service: TaskService) -> None:
 
 
 def handle_update_task(service: TaskService) -> None:
-    """Handle the update task flow with priority, tags, and due date."""
+    """Handle the update task flow with priority, tags, due date/time, and recurrence."""
     print("\n--- Update Task ---")
 
     id_input = input("Enter task ID to update: ").strip()
@@ -170,15 +195,31 @@ def handle_update_task(service: TaskService) -> None:
             tags_to_remove = [t.strip().lower() for t in remove_input.split(",") if t.strip()]
             new_tags = [t for t in task.tags if t not in tags_to_remove]
 
-        # Due date
-        current_due = task.due_date.strftime("%Y-%m-%d") if task.due_date else "(none)"
+        # Due date + time
+        current_due = task.due_datetime_display if task.due_date else "(none)"
         print(f"Current due date: {current_due}")
-        date_input = input("New due date (YYYY-MM-DD, 'clear' to remove, press Enter to keep): ").strip()
+        date_input = input("New due date (YYYY-MM-DD [HH:MM], 'clear' to remove, press Enter to keep): ").strip()
 
         new_due_date = ...  # sentinel: don't update
+        new_due_time = ...  # sentinel: don't update
         if date_input:
             try:
-                new_due_date = validate_due_date(date_input)
+                parsed_date, parsed_time = validate_due_datetime(date_input)
+                new_due_date = parsed_date
+                new_due_time = parsed_time
+            except ValidationError as e:
+                print(f"\nError: {e.message}")
+                return
+
+        # Recurrence
+        current_recur = task.recurrence_display if task.is_recurring else "(none)"
+        print(f"Current recurrence: {current_recur}")
+        recur_input = input("New recurrence (daily/weekly/monthly/every N days, 'clear' to remove, press Enter to keep): ").strip()
+
+        new_recurrence = ...  # sentinel: don't update
+        if recur_input:
+            try:
+                new_recurrence = validate_recurrence(recur_input)
             except ValidationError as e:
                 print(f"\nError: {e.message}")
                 return
@@ -188,7 +229,8 @@ def handle_update_task(service: TaskService) -> None:
         desc_to_update = new_desc if new_desc != "" else None
 
         if (title_to_update is None and desc_to_update is None and
-                new_priority is None and new_tags is None and new_due_date is ...):
+                new_priority is None and new_tags is None and
+                new_due_date is ... and new_due_time is ... and new_recurrence is ...):
             print("\nNo changes made.")
             return
 
@@ -199,6 +241,8 @@ def handle_update_task(service: TaskService) -> None:
             priority=new_priority,
             tags=new_tags,
             due_date=new_due_date,
+            due_time=new_due_time,
+            recurrence=new_recurrence,
         )
         print("\nTask updated successfully!")
 
@@ -360,6 +404,50 @@ def handle_sort_tasks(service: TaskService) -> None:
         print(f"Showing {len(results)} task(s)")
     else:
         print("\nNo tasks to sort.")
+
+
+def handle_task_history(service: TaskService) -> None:
+    """Handle the view task history flow."""
+    print("\n--- View Task History ---")
+
+    id_input = input("Enter task ID to view history: ").strip()
+
+    try:
+        task_id = validate_id(id_input)
+        task = service.get_task(task_id)
+
+        if not task.is_recurring and task.recurrence_group_id is None:
+            print(f'\nTask "{task.title}" is not a recurring task.')
+            return
+
+        records = service.get_task_history(task_id)
+
+        if not records:
+            print(f'\nNo completion history for "{task.title}".')
+            return
+
+        width = 80
+        print(f"\n{'=' * width}")
+        print(f"{'Completion History for: ' + task.title:^{width}}")
+        print(f"{'=' * width}")
+        print(f"{'#':<5}{'Completed At':<22}{'Due Date':<20}{'Title'}")
+        print("-" * width)
+
+        for i, record in enumerate(records, 1):
+            completed_str = record.completed_at.strftime("%Y-%m-%d %H:%M")
+            due_str = record.original_due_date.strftime("%Y-%m-%d")
+            if record.original_due_time:
+                due_str += f" {record.original_due_time.strftime('%H:%M')}"
+            print(f"{i:<5}{completed_str:<22}{due_str:<20}{record.task_title}")
+
+        print("-" * width)
+        print(f"Total completions: {len(records)}")
+        print(f"{'=' * width}")
+
+    except ValidationError as e:
+        print(f"\nError: {e.message}")
+    except TaskNotFoundError as e:
+        print(f"\nError: {e}")
 
 
 def handle_exit() -> None:

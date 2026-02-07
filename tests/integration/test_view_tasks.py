@@ -127,3 +127,31 @@ class TestViewTasksFlow:
         assert "Title" in output
         assert "Tags" in output
         assert "Due Date" in output
+        assert "Recur" in output
+
+
+class TestViewTasksWithRecurrence:
+    """Integration tests for viewing tasks with recurrence indicators."""
+
+    def test_view_recurring_task_shows_indicator(self, populated_service_with_recurrence: TaskService) -> None:
+        """View tasks shows recurrence display for recurring tasks."""
+        with patch("sys.stdout", new_callable=StringIO) as mock_stdout:
+            handle_view_tasks(populated_service_with_recurrence)
+
+        output = mock_stdout.getvalue()
+        assert "Weekly" in output
+        assert "Daily" in output
+        assert "Monthly" in output
+
+    def test_view_non_recurring_task_no_indicator(self, task_service: TaskService) -> None:
+        """Non-recurring tasks don't show recurrence indicator."""
+        task_service.add_task("One-time task")
+
+        with patch("sys.stdout", new_callable=StringIO) as mock_stdout:
+            handle_view_tasks(task_service)
+
+        output = mock_stdout.getvalue()
+        assert "One-time task" in output
+        # Should not have recurrence indicators
+        assert "Daily" not in output
+        assert "Weekly" not in output

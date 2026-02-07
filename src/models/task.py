@@ -1,10 +1,11 @@
 """Task entity model for the todo application."""
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Optional
 
 from src.models.priority import Priority
+from src.models.recurrence import RecurrencePattern
 
 
 @dataclass
@@ -30,6 +31,9 @@ class Task:
     priority: Priority = Priority.MEDIUM
     tags: list[str] = field(default_factory=list)
     due_date: Optional[date] = None
+    due_time: Optional[time] = None
+    recurrence: Optional[RecurrencePattern] = None
+    recurrence_group_id: Optional[int] = None
 
     def __post_init__(self) -> None:
         """Validate task data after initialization."""
@@ -58,6 +62,8 @@ class Task:
         priority: Optional[Priority] = None,
         tags: Optional[list[str]] = None,
         due_date: object = ...,  # sentinel: ... means not provided, None means clear
+        due_time: object = ...,  # sentinel: ... means not provided, None means clear
+        recurrence: object = ...,  # sentinel: ... means not provided, None means clear
     ) -> None:
         """Update task fields.
 
@@ -67,6 +73,8 @@ class Task:
             priority: New priority level
             tags: New tags list (replaces existing)
             due_date: New due date (None to clear, ... to skip)
+            due_time: New due time (None to clear, ... to skip)
+            recurrence: New recurrence pattern (None to clear, ... to skip)
         """
         if title is not None:
             if not title.strip():
@@ -96,6 +104,12 @@ class Task:
         if due_date is not ...:
             self.due_date = due_date
 
+        if due_time is not ...:
+            self.due_time = due_time
+
+        if recurrence is not ...:
+            self.recurrence = recurrence
+
     def add_tag(self, tag: str) -> None:
         """Add a normalized tag (no duplicates).
 
@@ -123,17 +137,41 @@ class Task:
             self.tags.remove(normalized)
 
     @property
+    def is_recurring(self) -> bool:
+        """Return True if this task has a recurrence pattern."""
+        return self.recurrence is not None
+
+    @property
+    def recurrence_display(self) -> str:
+        """Return recurrence pattern display string or empty if non-recurring."""
+        if self.recurrence is None:
+            return ""
+        return self.recurrence.display
+
+    @property
+    def due_datetime_display(self) -> str:
+        """Return formatted due date+time string."""
+        if self.due_date is None:
+            return ""
+        if self.due_time is not None:
+            return f"{self.due_date.strftime('%Y-%m-%d')} {self.due_time.strftime('%H:%M')}"
+        return self.due_date.strftime("%Y-%m-%d")
+
+    @property
     def due_date_status(self) -> str:
-        """Return the due date status string."""
+        """Return the due date status string, considering time if set."""
         if self.due_date is None:
             return ""
         today = date.today()
+        now = datetime.now().time()
         if self.due_date < today:
             return "OVERDUE"
         elif self.due_date == today:
+            if self.due_time is not None and now > self.due_time:
+                return "OVERDUE"
             return "Due Today"
         else:
-            return self.due_date.strftime("%Y-%m-%d")
+            return self.due_datetime_display
 
     @property
     def priority_display(self) -> str:
@@ -161,4 +199,6 @@ class Task:
             parts.append(self.tags_display)
         if self.due_date is not None:
             parts.append(f"({self.due_date_status})")
+        if self.recurrence is not None:
+            parts.append(f"[R:{self.recurrence_display}]")
         return " ".join(parts)

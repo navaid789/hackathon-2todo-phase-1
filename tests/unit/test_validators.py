@@ -1,6 +1,6 @@
 """Unit tests for input validators."""
 
-from datetime import date
+from datetime import date, time
 
 import pytest
 from src.lib.validators import (
@@ -10,9 +10,12 @@ from src.lib.validators import (
     validate_priority,
     validate_tags,
     validate_due_date,
+    validate_due_datetime,
+    validate_recurrence,
 )
 from src.lib.exceptions import ValidationError
 from src.models.priority import Priority
+from src.models.recurrence import RecurrenceType
 
 
 class TestValidateTitle:
@@ -246,3 +249,110 @@ class TestValidateDueDate:
     def test_past_date_accepted(self) -> None:
         result = validate_due_date("2020-01-01")
         assert result == date(2020, 1, 1)
+
+
+class TestValidateDueDatetime:
+    """Tests for validate_due_datetime()."""
+
+    def test_date_only(self) -> None:
+        result = validate_due_datetime("2026-02-15")
+        assert result == (date(2026, 2, 15), None)
+
+    def test_date_and_time(self) -> None:
+        result = validate_due_datetime("2026-02-15 14:30")
+        assert result == (date(2026, 2, 15), time(14, 30))
+
+    def test_empty_returns_none_none(self) -> None:
+        assert validate_due_datetime("") == (None, None)
+
+    def test_whitespace_returns_none_none(self) -> None:
+        assert validate_due_datetime("   ") == (None, None)
+
+    def test_clear_returns_none_none(self) -> None:
+        assert validate_due_datetime("clear") == (None, None)
+
+    def test_clear_case_insensitive(self) -> None:
+        assert validate_due_datetime("CLEAR") == (None, None)
+
+    def test_midnight_time(self) -> None:
+        result = validate_due_datetime("2026-02-15 00:00")
+        assert result == (date(2026, 2, 15), time(0, 0))
+
+    def test_end_of_day_time(self) -> None:
+        result = validate_due_datetime("2026-02-15 23:59")
+        assert result == (date(2026, 2, 15), time(23, 59))
+
+    def test_invalid_date_raises(self) -> None:
+        with pytest.raises(ValidationError, match="Invalid date format"):
+            validate_due_datetime("2026-13-01")
+
+    def test_invalid_time_raises(self) -> None:
+        with pytest.raises(ValidationError, match="Invalid time format"):
+            validate_due_datetime("2026-02-15 25:00")
+
+    def test_invalid_time_format_raises(self) -> None:
+        with pytest.raises(ValidationError, match="Invalid time format"):
+            validate_due_datetime("2026-02-15 abc")
+
+    def test_invalid_date_with_time_raises(self) -> None:
+        with pytest.raises(ValidationError, match="Invalid date format"):
+            validate_due_datetime("not-a-date 14:30")
+
+    def test_nonsense_raises(self) -> None:
+        with pytest.raises(ValidationError, match="Invalid date format"):
+            validate_due_datetime("not-a-date")
+
+    def test_date_with_extra_whitespace(self) -> None:
+        result = validate_due_datetime("  2026-02-15  14:30  ")
+        assert result == (date(2026, 2, 15), time(14, 30))
+
+
+class TestValidateRecurrence:
+    """Tests for validate_recurrence()."""
+
+    def test_daily(self) -> None:
+        result = validate_recurrence("daily")
+        assert result.type == RecurrenceType.DAILY
+
+    def test_weekly(self) -> None:
+        result = validate_recurrence("weekly")
+        assert result.type == RecurrenceType.WEEKLY
+
+    def test_monthly(self) -> None:
+        result = validate_recurrence("monthly")
+        assert result.type == RecurrenceType.MONTHLY
+
+    def test_custom_every_n_days(self) -> None:
+        result = validate_recurrence("every 3 days")
+        assert result.type == RecurrenceType.CUSTOM
+        assert result.interval == 3
+
+    def test_empty_returns_none(self) -> None:
+        assert validate_recurrence("") is None
+
+    def test_whitespace_returns_none(self) -> None:
+        assert validate_recurrence("   ") is None
+
+    def test_clear_returns_none(self) -> None:
+        assert validate_recurrence("clear") is None
+
+    def test_invalid_raises(self) -> None:
+        with pytest.raises(ValidationError, match="Invalid recurrence"):
+            validate_recurrence("biweekly")
+
+    def test_every_0_days_raises(self) -> None:
+        with pytest.raises(ValidationError, match="between 1 and 365"):
+            validate_recurrence("every 0 days")
+
+    def test_every_400_days_raises(self) -> None:
+        with pytest.raises(ValidationError, match="between 1 and 365"):
+            validate_recurrence("every 400 days")
+
+    def test_case_insensitive(self) -> None:
+        result = validate_recurrence("DAILY")
+        assert result.type == RecurrenceType.DAILY
+
+    def test_plain_number(self) -> None:
+        result = validate_recurrence("14")
+        assert result.type == RecurrenceType.CUSTOM
+        assert result.interval == 14

@@ -1,9 +1,10 @@
 """Business logic service for task operations."""
 
-from datetime import date
+from datetime import date, datetime, time
 from typing import Optional
 
 from src.models.priority import Priority
+from src.models.recurrence import CompletionRecord, RecurrencePattern, ToggleResult
 from src.models.task import Task
 from src.services.task_store import TaskStore
 from src.lib.exceptions import TaskNotFoundError, ValidationError
@@ -33,6 +34,8 @@ class TaskService:
         priority: Priority = Priority.MEDIUM,
         tags: Optional[list[str]] = None,
         due_date: Optional[date] = None,
+        due_time: Optional[time] = None,
+        recurrence: Optional[RecurrencePattern] = None,
     ) -> Task:
         """Create and add a new task.
 
@@ -42,6 +45,8 @@ class TaskService:
             priority: Task priority level (default: MEDIUM)
             tags: Optional list of tags
             due_date: Optional deadline date
+            due_time: Optional deadline time
+            recurrence: Optional recurrence pattern
 
         Returns:
             The created task with assigned ID
@@ -52,6 +57,9 @@ class TaskService:
         validated_title = validate_title(title)
         validated_description = validate_description(description)
 
+        if recurrence is not None and due_date is None:
+            raise ValidationError("Recurring tasks require a due date.")
+
         task = Task(
             id=0,  # Will be assigned by store
             title=validated_title,
@@ -59,6 +67,8 @@ class TaskService:
             priority=priority,
             tags=tags if tags is not None else [],
             due_date=due_date,
+            due_time=due_time,
+            recurrence=recurrence,
         )
 
         return self._store.add(task)
@@ -86,6 +96,8 @@ class TaskService:
         priority: Optional[Priority] = None,
         tags: Optional[list[str]] = None,
         due_date: object = ...,
+        due_time: object = ...,
+        recurrence: object = ...,
     ) -> Task:
         """Update a task's fields.
 
@@ -96,6 +108,8 @@ class TaskService:
             priority: New priority (if provided)
             tags: New tags list (if provided, replaces existing)
             due_date: New due date (None to clear, ... to skip)
+            due_time: New due time (None to clear, ... to skip)
+            recurrence: New recurrence pattern (None to clear, ... to skip)
 
         Raises:
             TaskNotFoundError: If task doesn't exist
@@ -104,6 +118,14 @@ class TaskService:
         task = self._store.get(task_id)
         if task is None:
             raise TaskNotFoundError(task_id)
+
+        # Validate recurrence requires due date
+        if recurrence is not ... and recurrence is not None:
+            effective_due = task.due_date
+            if due_date is not ...:
+                effective_due = due_date
+            if effective_due is None:
+                raise ValidationError("Recurring tasks require a due date. Please set a due date first.")
 
         validated_title = None
         validated_description = None
@@ -121,6 +143,8 @@ class TaskService:
             priority=priority,
             tags=tags,
             due_date=due_date,
+            due_time=due_time,
+            recurrence=recurrence,
         )
 
         return updated_task  # type: ignore
@@ -135,8 +159,14 @@ class TaskService:
             raise TaskNotFoundError(task_id)
         return True
 
-    def toggle_complete(self, task_id: int) -> Task:
+    def toggle_complete(self, task_id: int) -> ToggleResult:
         """Toggle a task's completion status.
+
+        For recurring tasks being completed, auto-creates the next occurrence
+        and records a CompletionRecord.
+
+        Returns:
+            ToggleResult with the toggled task and optional next task
 
         Raises:
             TaskNotFoundError: If task doesn't exist
@@ -144,7 +174,38 @@ class TaskService:
         task = self._store.toggle_complete(task_id)
         if task is None:
             raise TaskNotFoundError(task_id)
-        return task
+
+        next_task = None
+        # Auto-reschedule: only when completing (not un-completing) a recurring task
+        if task.completed and task.is_recurring and task.due_date is not None:
+            # Record the completion
+            record = CompletionRecord(
+                recurrence_group_id=task.recurrence_group_id,
+                completed_at=datetime.now(),
+                original_due_date=task.due_date,
+                original_due_time=task.due_time,
+                task_title=task.title,
+            )
+            self._store.add_completion_record(record)
+
+            # Calculate next due date
+            next_due = task.recurrence.next_due_date(task.due_date)
+
+            # Create next occurrence with same attributes
+            next_instance = Task(
+                id=0,  # Will be assigned by store
+                title=task.title,
+                description=task.description,
+                priority=task.priority,
+                tags=list(task.tags),
+                due_date=next_due,
+                due_time=task.due_time,
+                recurrence=task.recurrence,
+                recurrence_group_id=task.recurrence_group_id,
+            )
+            next_task = self._store.add(next_instance)
+
+        return ToggleResult(completed_task=task, next_task=next_task)
 
     def get_stats(self) -> dict[str, int]:
         """Get task statistics."""
@@ -153,6 +214,27 @@ class TaskService:
             "completed": self._store.count_completed(),
             "pending": self._store.count_pending(),
         }
+
+    def get_task_history(self, task_id: int) -> list[CompletionRecord]:
+        """Get completion history for a recurring task.
+
+        Args:
+            task_id: The task ID to get history for
+
+        Returns:
+            List of CompletionRecords for the task's recurrence group
+
+        Raises:
+            TaskNotFoundError: If task doesn't exist
+        """
+        task = self._store.get(task_id)
+        if task is None:
+            raise TaskNotFoundError(task_id)
+
+        if task.recurrence_group_id is None:
+            return []
+
+        return self._store.get_completion_records(task.recurrence_group_id)
 
     def search_tasks(self, keyword: str) -> list[Task]:
         """Search tasks by keyword in title and description.
